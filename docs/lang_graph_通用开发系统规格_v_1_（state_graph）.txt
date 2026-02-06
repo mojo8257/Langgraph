@@ -1,0 +1,493 @@
+# LangGraph 通用开发系统规格 v1
+# 目的：为后续编码实现提供字段级（State）与节点级（Graph）规格。
+# 范围：包含已确认需求：自建前端、interrupt/resume、MANUAL 自动进入、批量勾选审批、低风险动作免审批、Plan→Task→Action + Replan。
+
+
+============================================================
+1) State Schema v1（字段级规格）
+============================================================
+
+## 1.1 顶层结构（建议使用强类型：Pydantic / TypedDict）
+State {
+  meta: Meta
+  intake: Intake
+  clarify: Clarify
+  destination: VersionedSpec[DestinationSpec]          # 冻结需求
+  paradigm: VersionedSpec[ParadigmSpec]                # 通用范式（语义契约）
+  options: VersionedSpec[OptionsSpec]                  # 候选方案集合（含对比矩阵）
+  choice: VersionedSpec[ChoiceSpec]                    # 已选方案
+  execution: Execution
+  governance: Governance
+  snapshots: Snapshots
+  changelog: List[ChangeLogEntry]
+  audit: List[AuditEntry]
+}
+
+
+## 1.2 通用基础类型
+
+Meta {
+  thread_id: str
+  created_at: str
+  updated_at: str
+  stage: str                # 主流程阶段：clarify/spec/paradigm/options/execution/manual 等
+  node: str                 # 当前节点名（用于 return_to）
+}
+
+VersionedSpec[T] {
+  current: Optional[T]
+  versions: List[SpecVersion[T]]
+  draft: Optional[T]        # 可选：未冻结的草稿（冻结前用于编辑）
+}
+
+SpecVersion[T] {
+  spec_id: str
+  created_at: str
+  created_by: str           # user/system
+  content: T
+  reason: str               # 最小理由（可为空，但建议写）
+  approval_ref: Optional[str]  # 关联的 action_id/batch_id
+}
+
+EvidenceRef {
+  kind: str                 # repo_diff/run_log/file_excerpt/ui_snapshot/data_summary
+  pointer: str              # 路径/命令ID/截图ID/日志ID 等
+  excerpt: Optional[str]    # 片段摘要（可选）
+  hash: Optional[str]       # 可选：用于校验一致性
+}
+
+
+## 1.3 权威层字段（source of truth）
+
+Intake {
+  raw_request: str
+  context: Optional[str]
+  constraints: List[str]      # 初始硬约束（未结构化也可先字符串）
+  success_criteria: List[str] # 初始成功定义
+}
+
+Clarify {
+  qa_log: List[QAPair]        # 澄清问答记录（可裁剪）
+  open_questions: List[str]   # 未决问题
+  understanding: str          # 当前理解摘要（可滚动更新）
+}
+
+QAPair { q: str, a: str, at: str }
+
+DestinationSpec {
+  must: List[str]
+  should: List[str]
+  could: List[str]
+  wont: List[str]
+  acceptance_tests: List[str] # 可测试验收点
+  scope: Optional[str]        # 范围边界
+}
+
+ParadigmSpec (通用范式：语义契约) {
+  goal: str
+  boundaries: List[str]
+  behavioral_rules: List[str]     # 行为规则/不变量
+  failure_semantics: List[str]    # 失败语义/错误分类
+  non_functional: List[str]       # 性能/成本/可维护等指标（语义层）
+  acceptance_tests: List[str]
+  glossary: Optional[List[str]]   # 可选：名词解释
+  examples: Optional[List[str]]   # 可选：示例/反例
+}
+
+OptionsSpec {
+  options: List[ImplementationOption]
+  comparison: List[ComparisonRow] # 对比矩阵（框架/架构/性能/成本/风险等）
+}
+
+ImplementationOption {
+  option_id: str
+  name: str
+  framework: str
+  architecture: str
+  performance_notes: str
+  cost_notes: str
+  engineering_conventions: List[str]
+  milestones: List[str]
+  risks: List[str]
+}
+
+ComparisonRow { dimension: str, values: Dict[option_id, str] }
+
+ChoiceSpec {
+  selected_option_id: str
+  rationale: Optional[str]          # 可简短；也可完全放在 changelog
+  constraints: Optional[List[str]]  # 选择后新增的执行约束（可选）
+}
+
+ChangeLogEntry {
+  at: str
+  type: str            # freeze/modify/rollback/decision
+  target: str          # destination/paradigm/options/choice/execution/policy
+  summary: str
+  details: Optional[str]
+  approval_ref: Optional[str]
+}
+
+AuditEntry {
+  at: str
+  kind: str            # action_created/approval_requested/approved/rejected/executed/auto_executed
+  actor: str           # user/system
+  action_ids: List[str]
+  batch_id: Optional[str]
+  result: Optional[str]
+  evidence: Optional[List[EvidenceRef]]
+}
+
+
+## 1.4 执行层字段（Plan → Task → Action）
+
+Execution {
+  plan: Optional[Plan]
+  backlog: List[Task]
+  current_task_id: Optional[str]
+  constraints: List[str]            # 执行约束：来自审批拒绝/权限收紧/环境限制
+  artifacts: List[ArtifactRef]
+  last_verification: Optional[VerificationResult]
+}
+
+Plan {
+  milestones: List[Milestone]
+}
+
+Milestone {
+  milestone_id: str
+  title: str
+  description: str
+  depends_on: List[str]
+}
+
+Task {
+  task_id: str
+  title: str
+  goal: str
+  definition_of_done: List[str]     # 验收点
+  references: List[str]             # 条款引用：destination/paradigm/choice 的条款标识或路径
+  dependencies: List[str]
+  status: str                       # todo/doing/blocked/done/failed
+  cost_estimate: Optional[str]
+  risk_notes: Optional[str]
+  evidence_links: List[EvidenceRef]
+}
+
+ArtifactRef {
+  kind: str      # code/docs/report/test_output
+  pointer: str   # path/url/id
+  summary: str
+}
+
+VerificationResult {
+  at: str
+  task_id: str
+  passed: bool
+  notes: str
+  evidence: List[EvidenceRef]
+}
+
+
+## 1.5 治理控制层字段（审批 + MANUAL + 失败/冲突）
+
+Governance {
+  mode: str                  # NORMAL | MANUAL
+  return_to: Optional[str]   # 进入 MANUAL 前的 node/stage 标识
+  enter_reason: Optional[str]
+
+  fail_streak: int
+  conflict_flags: ConflictFlags
+
+  pending_actions: List[Action]
+  approval_batch: Optional[ApprovalBatch]
+
+  policy: Policy             # 低风险免审批/判定规则（可在运行期更新）
+}
+
+ConflictFlags {
+  architecture_conflict: bool
+  scope_conflict: bool
+  notes: Optional[str]
+  evidence: Optional[List[EvidenceRef]]
+}
+
+Action {
+  action_id: str
+  labels: List[str]          # spec_write/repo_write/high_cost/irreversible/low_risk
+  intent: str
+  scope: ActionScope
+  cost_estimate: str
+  reversibility: str
+  rollback_plan: Optional[str]
+  diff_preview: Optional[str]
+  evidence: List[EvidenceRef]
+}
+
+ActionScope {
+  files_to_write: List[str]
+  files_to_read: List[str]
+  commands: List[str]
+  external_effects: List[str]
+}
+
+ApprovalBatch {
+  batch_id: str
+  created_at: str
+  action_ids: List[str]
+  allow_partial: bool
+  status: str                # pending/resolved
+}
+
+Policy {
+  low_risk_allow: List[str]       # 低风险动作白名单（初始含：只读观测、纯分析、本地测试/静态检查）
+  require_approval_labels: List[str]  # 默认含：spec_write/repo_write/high_cost/irreversible
+  irreversible_patterns: List[str]    # 初始保守
+  high_cost_patterns: List[str]       # 初始保守
+}
+
+
+## 1.6 环境观测层字段（快照 + 证据）
+
+Snapshots {
+  repo: Optional[RepoSnapshot]
+  run: Optional[RunSnapshot]
+  data: Optional[DataSnapshot]
+  ui: Optional[UISnapshot]
+}
+
+RepoSnapshot {
+  at: str
+  branch: str
+  status_summary: str
+  diff_summary: str
+  key_files: List[str]
+  evidence: List[EvidenceRef]
+}
+
+RunSnapshot {
+  at: str
+  recent_commands: List[str]
+  output_summary: str
+  failure_excerpt: Optional[str]
+  evidence: List[EvidenceRef]
+}
+
+DataSnapshot { at: str, summary: str, evidence: List[EvidenceRef] }
+UISnapshot { at: str, summary: str, evidence: List[EvidenceRef] }
+
+
+## 1.7 写入纪律（必须遵守）
+- 三大指导性产物（destination/paradigm/options/choice）的“冻结写入”只能通过 spec_write Action → 审批 → 落入 versions/current。
+- repo_write/high_cost/irreversible 动作只能通过 Approval Bus 执行（低风险免审批例外仍需审计）。
+- MANUAL 模式下依旧不绕过审批总线；唯一特权：用户拥有自由对话与决策权，且仅用户可退出。
+
+
+============================================================
+2) Graph Spec v1（节点级规格）
+============================================================
+
+## 2.1 运行与交互协议（面向自建前端）
+
+### 2.1.1 Interrupt Payload（挂起时输出给前端的结构化数据）
+InterruptPayload {
+  type: str                  # approval_request | manual_prompt | clarify_question | spec_confirm | info
+  thread_id: str
+  stage: str
+  node: str
+  message: str               # 给用户看的说明
+  data: Dict                 # 与 type 对应的结构化数据
+}
+
+### 2.1.2 Resume Payload（前端恢复执行时提交）
+ResumePayload（至少支持）
+- ApprovalDecision:
+  { type: "approval_decision", batch_id: str, approve: [action_id], reject: [{id, reason}] }
+- ManualExit:
+  { type: "manual_exit" }
+- ManualCommand（可选兼容固定指令/自然语言）:
+  { type: "manual_command", text: str }
+- ClarifyAnswer / SpecConfirm:
+  { type: "user_input", text: str }
+
+
+## 2.2 子图划分（Subgraphs）
+- MainGraph：编排总流程与全局路由
+- ApprovalBusGraph：审批总线（批量勾选 + 低风险免审批）
+- ManualGraph：人工介入（自动进入、仅人工退出）
+- SpecGraph：澄清 → 冻结需求 → 通用范式 → 方案
+- ExecutionGraph：Plan→Task→Action 循环 + Replan
+
+
+## 2.3 全局约定：LLM 节点输入契约（Context Pack）
+每个 LLM 节点调用前必须通过 ContextPackBuilder 生成输入：
+- task_instruction：本节点要模型产出什么（格式/验收/禁止事项）
+- relevant_clauses：从 destination/paradigm/choice/options 抽取的条款切片
+- progress_snapshot：execution.current_task、阻塞、fail_streak、conflict_flags
+- evidence_snippets：repo/run/data/ui 快照中的相关片段
+- action_constraints：policy 与当前 constraints
+
+
+## 2.4 ApprovalBusGraph（审批总线）
+
+节点：
+1) CollectPendingActions
+- 读：governance.pending_actions
+- 写：governance.approval_batch（若需要审批）
+
+2) AssessAndSplit
+- 依据：policy.low_risk_allow + require_approval_labels + patterns
+- 将 pending_actions 分成：auto_actions（low_risk）与 gated_actions（需审批）
+
+3) AutoExecuteLowRisk
+- 执行 auto_actions（只读观测/纯分析/本地测试与静态检查 等）
+- 写：snapshots/audit/run_snapshot 等
+
+4) RequestApproval (interrupt)
+- 若 gated_actions 非空：输出 InterruptPayload{type:"approval_request", data:{batch_id, actions:[{id, labels, intent, cost, diff_preview, rollback}]}}
+- 等待 ResumePayload(approval_decision)
+
+5) ApplyApprovalDecision
+- 解析勾选：批准/拒绝
+- 写：audit（approved/rejected 记录）、pending_actions（移除已决项）
+- 对 reject：写入 execution.constraints（若 reason 形成硬约束）或保持待替代
+
+6) ExecuteApproved
+- 执行批准的 actions（repo_write/spec_write/high_cost/irreversible）
+- 写：snapshots、audit、可能写入 spec versions 或 repo 状态
+
+7) PostExecute
+- 清理 batch、更新 meta.updated_at
+
+路由规则：
+- gated_actions 为空：跳过 interrupt，直接结束。
+- 支持部分通过：未勾选的保留 pending 或标记待替代。
+
+
+## 2.5 ManualGraph（人工介入）
+
+进入条件（由 MainGraph 或 ExecutionGraph 触发）：
+- governance.fail_streak >= 5
+- governance.conflict_flags.architecture_conflict == true 或 scope_conflict == true
+
+节点：
+1) EnterManual
+- 写：governance.mode=MANUAL, governance.return_to=meta.node, governance.enter_reason
+
+2) ManualPrompt (interrupt)
+- 输出 InterruptPayload{type:"manual_prompt", data:{status, conflict_flags, fail_streak, current_task, pending_actions_summary}}
+- 等待 ResumePayload
+
+3) ManualRouter
+- 若 resume.type==manual_exit：写 governance.mode=NORMAL，返回 return_to
+- 否则将输入解析为意图：
+  - 要求变更需求/通用范式/方案 → 生成 spec_write action 加入 pending_actions → 跳转 ApprovalBusGraph
+  - 要求重排/重做任务 → 跳转 Replan
+  - 要求执行动作 → 生成 action → 跳转 ApprovalBusGraph
+  - 要求观测 → 生成 low_risk action 或直接触发 SnapshotCollector
+
+循环规则：
+- 未收到 manual_exit：始终回到 ManualPrompt。
+
+
+## 2.6 SpecGraph（澄清/冻结需求/通用范式/方案）
+
+阶段 A：Clarify Loop
+- IdentifyGaps：根据 intake/clarify 产出 open_questions
+- AskQuestions (interrupt)：InterruptPayload{type:"clarify_question", data:{questions:[...]}}
+- MergeAnswers：更新 clarify.qa_log/understanding 与 destination.draft
+- ExitCondition：达到“可冻结需求”的准入条件 → FreezeDestination
+
+阶段 B：FreezeDestination
+- ProposeDestinationFreeze：生成 spec_write action（写入 destination.current/versions）→ ApprovalBusGraph
+
+阶段 C：Paradigm
+- GenerateParadigm：从 destination.current 生成 paradigm.draft（语义契约）
+- ValidateParadigm：一致性检查，输出歧义/冲突列表
+- ProposeParadigmFreeze：spec_write action → ApprovalBusGraph
+
+阶段 D：Options/Choice
+- GenerateOptions：生成 options.draft（多方案+对比矩阵）
+- ChooseOption (interrupt)：InterruptPayload{type:"spec_confirm", data:{options_summary, comparison}}
+- ProposeChoiceFreeze：spec_write action（choice.current/versions，必要时 options 版本化）→ ApprovalBusGraph
+
+说明：
+- 所有“冻结写入”必须走 ApprovalBusGraph。
+
+
+## 2.7 ExecutionGraph（Plan→Task→Action 循环 + Replan）
+
+初始化：
+- EnsurePlanAndBacklog
+  - 若 execution.plan/backlog 为空：ExecutionPlanner 生成 plan+backlog（任务含条款引用与验收点）
+
+循环节点：
+1) TaskSelector
+- 选 execution.current_task_id（考虑 dependencies、constraints、阻塞、失败历史）
+
+2) ActionProposer
+- 为当前任务产出 action 列表（可拆分、可替代）写入 pending_actions
+- 跳转 ApprovalBusGraph
+
+3) ObserveAfterExecute
+- 更新 repo_snapshot/run_snapshot（可低风险自动）
+
+4) VerifyTask
+- 对照 Task.definition_of_done 更新任务状态
+- 成功：fail_streak=0
+- 失败：fail_streak++，记录证据
+
+5) DetectConflict
+- 发现架构/范围冲突则设置 conflict_flags 并触发 EnterManual
+
+6) Replan（条件触发）
+触发源：
+- 审批拒绝且 reason 形成新约束 → execution.constraints 更新
+- 连续失败但归因显示“任务定义/顺序不对”
+- 环境变化导致任务失效
+输出：
+- 更新 backlog（重排/拆分/新增前置任务/替代路径）
+- 必要时触发 conflict_flags
+
+路由规则：
+- (fail_streak>=5) 或 conflict_flags 为真 → 进入 ManualGraph
+- backlog 全部 done 且验收通过 → END
+
+
+## 2.8 MainGraph（总编排）
+- 初始：SpecGraph
+- Spec 完成并选定方案：进入 ExecutionGraph
+- 任意阶段若 governance.mode==MANUAL：转 ManualGraph
+- 任意节点产生 pending_actions：转 ApprovalBusGraph（执行后回原阶段）
+
+
+============================================================
+3) v1 实现验收标准（用于你开始编码前的“能跑通”定义）
+============================================================
+
+- 可恢复：同一 thread_id 可中断后恢复，state 与 audit 不丢。
+- 审批闭环：
+  - 所有 spec_write/repo_write/high_cost/irreversible 必经审批；
+  - 前端可批量勾选；
+  - 低风险动作自动执行但审计。
+- MANUAL：触发条件命中自动进入；仅 manual_exit 才能退出；MANUAL 中动作仍走审批总线。
+- 执行闭环：ExecutionPlanner → TaskSelector → ActionProposer → ApprovalBus → Verify →（Replan/推进）跑通至少 1 个任务。
+
+
+============================================================
+4) 路由不变量更新（2026-02-01）
+============================================================
+
+本次概念与实现收敛：
+- 不变量 A：进入 MANUAL 前不得生成待审批动作（pending_actions 必须为空）。
+  - 触发 MANUAL 的判断必须发生在任何动作生成/推进之前；主图路由应先做 trigger 再允许生成动作。
+- 不变量 B：一旦存在 pending_actions，下一步必须先进入 ApprovalBusGraph 处理。
+  - 不允许出现“pending_actions 已存在但仍进入/停留在 MANUAL”的状态。
+- 不变量 C：MANUAL 的职责是决策与指挥。
+  - 在 MANUAL 中由人工确认/指挥产生 actions（例如 manual_actions），随后立即进入审批（批量勾选）。
+- 不变量 D：退出 MANUAL 后不得立刻因同一触发条件回跳。
+  - v1 采用 manual_exit 时重置 fail_streak/冲突标记；后续可替换为更细的抑制/确认机制。
+
+对 MainGraph 的路由含义（落地约束）：
+- route 优先级：approval_bus > manual > action-generation。
+- check_manual_trigger 必须在任何动作生成节点之前执行；命中则直接进入 ManualGraph。
